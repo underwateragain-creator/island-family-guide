@@ -46,6 +46,48 @@
   frame.title='Family vacation guide';
   frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals');
   frame.referrerPolicy='no-referrer';
+  // Keep the saved family guide usable if the small flight update is unavailable.
+  let updating = false;
+  async function refreshFlightPanel() {
+    if (updating || !frame.isConnected) return;
+    const page = frame.contentDocument;
+    const previous = page && page.getElementById('flight-status');
+    if (!previous) return;
+    updating = true;
+    try {
+      const reply = await fetch('flight-updates.dat', {cache:'no-store', referrerPolicy:'no-referrer'});
+      if (!reply.ok) return;
+      const encodedPanel = (await reply.text()).trim();
+      if (!encodedPanel || encodedPanel.length > 120000) return;
+      const bytes = Uint8Array.from(atob(encodedPanel), ch => ch.charCodeAt(0));
+      const plain = await crypto.subtle.decrypt({name:'AES-GCM', iv:bytes.slice(0,12), tagLength:128}, key, bytes.slice(12));
+      const parsed = new DOMParser().parseFromString(new TextDecoder().decode(plain), 'text/html');
+      const incoming = parsed.body.firstElementChild;
+      if (parsed.body.children.length !== 1 || !incoming || incoming.id !== 'flight-status' || incoming.tagName !== 'SECTION') return;
+      const checked = Date.parse(incoming.dataset.lastChecked);
+      const displayed = Date.parse(previous.dataset.lastChecked);
+      if (!Number.isFinite(checked) || (Number.isFinite(displayed) && checked < displayed)) return;
+      const incomingLegs = Array.from(incoming.querySelectorAll('[data-flight]'), leg => leg.dataset.flight);
+      if (incomingLegs.join(',') !== 'wn2898,b61454,b62481') return;
+      const boardOpen = previous.querySelector('.board-drawer')?.open;
+      const newPanel = page.importNode(incoming, true);
+      const drawer = newPanel.querySelector('.board-drawer');
+      if (drawer && boardOpen) drawer.open = true;
+      if (!previous.isEqualNode(newPanel)) previous.replaceWith(newPanel);
+    } catch {
+      // Leave the dated readings on screen while the network is unavailable.
+    } finally {
+      updating = false;
+    }
+  }
+  frame.addEventListener('load', refreshFlightPanel);
+  window.addEventListener('focus', refreshFlightPanel);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshFlightPanel();
+  });
+  window.setInterval(() => {
+    if (!document.hidden) refreshFlightPanel();
+  }, 5 * 60 * 1000);
   frame.srcdoc=doc;
   document.body.replaceChildren(frame);
   document.title='Puerto Rico Family Vacation';
